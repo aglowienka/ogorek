@@ -1,6 +1,6 @@
 # ogorek
 
-ogorek formats [Gherkin](https://cucumber.io/docs/gherkin/reference) feature files. It is a port of
+ogorek formats [Gherkin](https://cucumber.io/docs/gherkin/reference) feature files. It started as a port of
 [augurken](https://github.com/judimator/augurken) 1.4.1 to [Blood](https://blood-lang.org).
 
 ## Build
