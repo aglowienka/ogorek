@@ -1,0 +1,33 @@
+name: Test and build
+description: Tests ogorek on this runner and builds dist/ogorek
+runs:
+  using: composite
+  steps:
+    - name: Show the C compiler
+      shell: bash
+      run: clang --version
+
+    - name: Install Blood
+      uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+
+    - name: Check
+      shell: bash
+      run: blood check
+
+    - name: Lint
+      shell: bash
+      run: blood lint
+
+    - name: Test
+      shell: bash
+      run: blood test
+
+    - name: Build
+      shell: bash
+      run: |
+        mkdir -p dist
+        blood build -o dist/ogorek
+
+    - name: Test the binary
+      shell: bash
+      run: tools/test_binary.sh dist/ogorek
