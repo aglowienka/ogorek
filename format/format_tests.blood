@@ -80,6 +80,10 @@ test "puts an empty line before every block" {
     provide { std.sys.SystemFs } { assert passes("empty-lines")? }
 }
 
+test "keeps at most two empty lines in a row" {
+    provide { std.sys.SystemFs } { assert passes("surplus-empty-lines")? }
+}
+
 test "reads the keywords of other languages" {
     provide { std.sys.SystemFs } {
         assert passes("polish")?

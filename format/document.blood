@@ -93,6 +93,7 @@ pub fn document(source: [u8], tokens: [ogorek.gherkin.Token], indent: u64) -> st
             .Eof => (),
             _ => {
                 for t in run.from..run.to {
+                    if is_surplus(tokens, t) { continue }
                     if t > run.from && starts_block(run.kind) { out.push_byte('\n') }
                     push_keyword_line(mut out, padding, source, tokens[t])
                 }
@@ -125,6 +126,11 @@ priv fn comment_place(tokens: [ogorek.gherkin.Token], runs: [Run], at: u64) -> P
 priv fn is_blank(token: ogorek.gherkin.Token) -> bool {
     let text = token.trimmed()
     token.kind != .Eof && text.from == text.to
+}
+
+/// Whether line `at` follows two blank lines and is blank too.
+priv fn is_surplus(tokens: [ogorek.gherkin.Token], at: u64) -> bool {
+    at >= 2 && is_blank(tokens[at - 2]) && is_blank(tokens[at - 1]) && is_blank(tokens[at])
 }
 
 /// The padding of the tags or comments in run `at` that belong to the next line.
@@ -212,13 +218,14 @@ priv fn push_text(mut out: std.bytes.Bytes, source: [u8], tokens: [ogorek.gherki
     indent: u64, padding: u64)
 {
     let run = runs[at]
-    let lines = tokens[run.from..run.to]
     if at > 0 && runs[at - 1].kind == .DocStringSeparator {
         let opening = tokens[run.from - 1]
-        push_doc_string(mut out, source, lines, opening.indent, indent, padding)
+        push_doc_string(mut out, source, tokens[run.from..run.to], opening.indent, indent, padding)
         return
     }
-    for line in lines { push_line(mut out, padding, ogorek.text.trim(line.line.of(source))) }
+    for t in run.from..run.to {
+        if !is_surplus(tokens, t) { push_line(mut out, padding, ogorek.text.trim(tokens[t].line.of(source))) }
+    }
 }
 
 priv fn describes_feature(runs: [Run], at: u64) -> bool {

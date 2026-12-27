@@ -41,6 +41,7 @@ ogorek writes its messages to standard error. It exits with 0 on success and wit
 - It aligns the columns of tables.
 - It puts an empty line before `Background`, `Rule`, `Scenario`, `Example`, `Scenario Outline` and `Examples` when
   there is none. Tags and comments that belong to the block stay with it.
+- It keeps at most two empty lines in a row, except in doc strings.
 - It lays out JSON in doc strings, one item per line. The JSON may contain placeholders such as `<name>`.
 - It removes the white space between the items of JSON in table cells.
 - It supports the keywords of every language in Gherkin 28. Choose one with a `# language: pl` header.
@@ -79,7 +80,8 @@ ogorek fixes these bugs of augurken.
 Other differences:
 
 - `format` writes a file only when its contents change.
-- `format` adds missing empty lines before blocks. augurken keeps the empty lines as they are.
+- `format` adds missing empty lines before blocks and removes surplus ones. augurken keeps the empty lines as they
+  are.
 - Folders are processed in name order.
 - `completion` does not support PowerShell.
 
