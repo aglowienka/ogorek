@@ -55,18 +55,22 @@ pub fn document(source: [u8], tokens: [ogorek.gherkin.Token], indent: u64) -> st
     let shift: u64 = 0
     // The padding of the last line written, for a comment that belongs to it.
     let above: u64 = 0
+    // Whether the lines just written are tags or comments of the block that comes next.
+    let leading = false
     let i: u64 = 0
     while i < runs.len() {
         let run = runs[i]
         if run.kind == .RuleLine { shift = 0 }
         let padding = base_padding(run.kind, indent) + shift
+        let place = if run.kind == .Comment { comment_place(tokens, runs, i) } else { Place.Below }
+        if !leading && place == .Below && misses_empty_line(tokens, runs, i) { out.push_byte('\n') }
+        leading = run.kind == .TagLine || run.kind == .Comment && (leading || place == .Below)
         match run.kind {
             .TagLine => {
                 above = attached_padding(runs, i, indent, shift)
                 for t in run.from..run.to { push_tags(mut out, above, tokens[t].trimmed().of(source)) }
             },
             .Comment => {
-                let place = comment_place(tokens, runs, i)
                 if place == .Below { above = attached_padding(runs, i, indent, shift) }
                 for t in run.from..run.to {
                     if place == .Unchanged {
@@ -88,7 +92,10 @@ pub fn document(source: [u8], tokens: [ogorek.gherkin.Token], indent: u64) -> st
             },
             .Eof => (),
             _ => {
-                for t in run.from..run.to { push_keyword_line(mut out, padding, source, tokens[t]) }
+                for t in run.from..run.to {
+                    if t > run.from && starts_block(run.kind) { out.push_byte('\n') }
+                    push_keyword_line(mut out, padding, source, tokens[t])
+                }
                 above = padding
             },
         }
@@ -122,13 +129,29 @@ priv fn is_blank(token: ogorek.gherkin.Token) -> bool {
 
 /// The padding of the tags or comments in run `at` that belong to the next line.
 priv fn attached_padding(runs: [Run], at: u64, indent: u64, shift: u64) -> u64 {
-    for i in at + 1..runs.len() {
+    let kind = next_content(runs, at)
+    if kind == .Eof { return indent + shift }
+    let base = base_padding(kind, indent)
+    if kind == .RuleLine || base == 0 { base } else { base + shift }
+}
+
+/// The kind of the first run from `at` on that is not blank, a tag or a comment.
+priv fn next_content(runs: [Run], at: u64) -> ogorek.gherkin.TokenKind {
+    for i in at..runs.len() {
         let kind = runs[i].kind
-        if kind == .TagLine || kind == .Comment || kind == .Empty { continue }
-        let base = base_padding(kind, indent)
-        return if kind == .RuleLine || base == 0 { base } else { base + shift }
+        if kind != .TagLine && kind != .Comment && kind != .Empty { return kind }
     }
-    indent + shift
+    .Eof
+}
+
+/// Whether run `at` leads to the title of a block and comes directly below another line.
+priv fn misses_empty_line(tokens: [ogorek.gherkin.Token], runs: [Run], at: u64) -> bool {
+    let from = runs[at].from
+    from > 0 && !is_blank(tokens[from - 1]) && !is_blank(tokens[from]) && starts_block(next_content(runs, at))
+}
+
+priv fn starts_block(kind: ogorek.gherkin.TokenKind) -> bool {
+    kind == .RuleLine || kind == .BackgroundLine || kind == .ScenarioLine || kind == .ExamplesLine
 }
 
 /// The run that ends the table starting at run `at`. Comments between two rows belong to the table.

@@ -76,6 +76,10 @@ test "aligns comments with the line they touch" {
     }
 }
 
+test "puts an empty line before every block" {
+    provide { std.sys.SystemFs } { assert passes("empty-lines")? }
+}
+
 test "reads the keywords of other languages" {
     provide { std.sys.SystemFs } {
         assert passes("polish")?
@@ -87,16 +91,28 @@ test "keeps a step without text a step" {
     provide { std.sys.SystemFs } { assert passes("step-without-text")? }
 }
 
-test "leaves formatted files of the original test suite unchanged" {
+/// `text` without its empty lines, to compare with files that miss some.
+priv fn dense(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let after_break = false
+    for b in text {
+        let is_break = b == '\n' || b == '\r'
+        if !(is_break && after_break) { out.push_byte(b) }
+        after_break = is_break
+    }
+    out
+}
+
+test "changes only empty lines in formatted files of the original test suite" {
     provide { std.sys.SystemFs } {
         for name in ["comment-in-a-midst-of-row", "docstring-empty", "escape-new-line", "escape-pipe", "file1",
             "utf8-with-bom", "file1-with-cr", "file1-with-crlf", "several-scenario-following"] {
             let source = std.sys.Fs.read("testdata/upstream/$name.feature")?
-            assert std.bytes.eq(content(source, 2)?, source)
+            assert std.bytes.eq(dense(content(source, 2)?), dense(source))
         }
         let expected = std.sys.Fs.read("testdata/upstream/iso-8859-1-encoding.expected.feature")?
         let input = std.sys.Fs.read("testdata/upstream/iso-8859-1-encoding.input.feature")?
-        assert std.bytes.eq(content(input, 2)?, expected)
+        assert std.bytes.eq(dense(content(input, 2)?), dense(expected))
         let broken = std.sys.Fs.read("testdata/upstream/invalid.feature")?
         assert formatted(broken, 2).starts_with("Parser errors:\n")
     }
@@ -111,9 +127,10 @@ test "keeps line breaks and the byte order mark" {
 }
 
 test "applies the indent" {
-    assert formatted("Feature: f\nd\nScenario: s\nGiven a\n|b|\n", 0) == "Feature: f\nd\nScenario: s\nGiven a\n| b |\n"
+    assert formatted("Feature: f\nd\nScenario: s\nGiven a\n|b|\n", 0)
+        == "Feature: f\nd\n\nScenario: s\nGiven a\n| b |\n"
     assert formatted("Feature: f\nd\nScenario: s\nGiven a\n|b|\n", 3)
-        == "Feature: f\n   d\n   Scenario: s\n      Given a\n         | b |\n"
+        == "Feature: f\n   d\n\n   Scenario: s\n      Given a\n         | b |\n"
 }
 
 test "keeps accented text that looks like another encoding" {
