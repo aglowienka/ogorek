@@ -64,7 +64,10 @@ ogorek fixes these bugs of augurken.
 | Step keyword without text | Removes the last space, so the file no longer parses | Keeps the space |
 | File without a line break | Reports a parse error | Formats it |
 | Tags and comments below `Rule:` | Indents them one level too little | Aligns them with the line below |
-| Comment or tag followed by a blank line | Moves it to column 0 | Aligns it with the next line that is not blank |
+| Tag followed by a blank line | Moves it to column 0 | Aligns it with the next line that is not blank |
+| Comment directly below a line, before a blank line or the end of the file | Aligns it with the scenarios or moves it to column 0 | Aligns it with the line above |
+| Comment between two blank lines | Moves it to column 0 | Leaves it where it is |
+| Comment between two lines of different levels | Aligns it with the line below | Aligns it with the line it was aligned with, or else with the line below |
 | Rows with different numbers of cells | Can misalign the extra cells | Aligns them |
 | ISO-8859-2 and windows-1250 files | Reads them as ISO-8859-1 | Reads them correctly |
 | Bytes that the detected encoding does not define | Replaces them with `U+FFFD` | Reports an error and leaves the file unchanged |

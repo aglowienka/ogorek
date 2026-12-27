@@ -2,7 +2,7 @@
 
 Feature: f
 
-  # alone
+# alone
 
   # above
   Scenario: s
@@ -11,12 +11,12 @@ Feature: f
 
     Then b
 
-  # between scenarios
+# between scenarios
 
   @tag
 
   Scenario: t
   # last
 
-  # very last
+# very last
 
