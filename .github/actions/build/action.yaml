@@ -7,8 +7,18 @@ runs:
       shell: bash
       run: clang --version
 
+    # setup-blood has no Linux arm64 support, the installer covers all platforms
     - name: Install Blood
-      uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+      shell: bash
+      env:
+        INSTALLER_COMMIT: 427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' package.blood)
+        installer="$RUNNER_TEMP/install-blood.sh"
+        curl -fsSL --retry 3 -o "$installer" \
+          "https://raw.githubusercontent.com/anomalyco/blood/$INSTALLER_COMMIT/tools/install/install.sh"
+        sh "$installer" --version "$version"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
     - name: Check
       shell: bash
