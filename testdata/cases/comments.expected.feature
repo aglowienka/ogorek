@@ -28,11 +28,14 @@ Feature: comments
   Scenario: aligned with the step
     Given a
     # And b
+
   Scenario: aligned with the scenario
     Given a
+
   # comment
   Scenario: aligned with neither
     Given a
+
   # comment
   Scenario: last
     Given a

@@ -5,6 +5,7 @@ Feature: test feature
       """
       <data>
       """
+
     Examples:
       | data                              |
       | {"key1":"value2","key2":"value2"} |
