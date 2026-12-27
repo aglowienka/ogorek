@@ -1,0 +1,43 @@
+name: Test and build
+description: Tests ogorek on this runner and builds dist/ogorek
+runs:
+  using: composite
+  steps:
+    - name: Show the C compiler
+      shell: bash
+      run: clang --version
+
+    # setup-blood has no Linux arm64 support, the installer covers all platforms
+    - name: Install Blood
+      shell: bash
+      env:
+        INSTALLER_COMMIT: 427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' package.blood)
+        installer="$RUNNER_TEMP/install-blood.sh"
+        curl -fsSL --retry 3 -o "$installer" \
+          "https://raw.githubusercontent.com/anomalyco/blood/$INSTALLER_COMMIT/tools/install/install.sh"
+        sh "$installer" --version "$version"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    - name: Check
+      shell: bash
+      run: blood check
+
+    - name: Lint
+      shell: bash
+      run: blood lint
+
+    - name: Test
+      shell: bash
+      run: blood test
+
+    - name: Build
+      shell: bash
+      run: |
+        mkdir -p dist
+        blood build -o dist/ogorek
+
+    - name: Test the binary
+      shell: bash
+      run: tools/test_binary.sh dist/ogorek
