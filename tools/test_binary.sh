@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Formats every input file of testdata/cases with a built binary and compares the results.
+# Checks the version of a built binary, formats every input file of testdata/cases and compares the results.
 # usage: tools/test_binary.sh BINARY
 set -euo pipefail
 
 binary=$(realpath "$1")
-cases=$(realpath "$(dirname "$0")/../testdata/cases")
+root=$(realpath "$(dirname "$0")/..")
+cases="$root/testdata/cases"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+version=$(sed -n 's/^ *version: "\(.*\)".*/\1/p' "$root/package.blood")
+if [[ "$("$binary" --version)" != *"$version"* ]]; then
+    echo "the binary does not report version $version of package.blood" >&2
+    exit 1
+fi
 
 mkdir "$work/actual" "$work/expected"
 for input in "$cases"/*.input.feature; do

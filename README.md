@@ -3,6 +3,18 @@
 ogorek formats [Gherkin](https://cucumber.io/docs/gherkin/reference) feature files. It started as a port of
 [augurken](https://github.com/judimator/augurken) 1.4.1 to [Blood](https://blood-lang.org).
 
+## Install
+
+Download the binary for your platform from the [latest release](https://github.com/aglowienka/ogorek/releases/latest).
+
+| File | Platform |
+|---|---|
+| `ogorek-linux-amd64` | Ubuntu 24.04 or newer on x86-64 |
+| `ogorek-linux-arm64` | Ubuntu 24.04 or newer on arm64 |
+| `ogorek-macos-arm64` | macOS 26 or newer on Apple Silicon |
+
+Make it executable with `chmod +x`.
+
 ## Build
 
 You need Blood 0.0.25.
@@ -76,6 +88,16 @@ blood lint
 
 `testdata/cases` holds pairs of input and expected files. `testdata/upstream` holds the test files of augurken.
 `tools/generate_tables.py` writes the `*_table.blood` files from the upstream Go sources.
+
+## Release
+
+Run the Release workflow on `main`. It does these steps:
+
+1. It chooses the version from the conventional commits since the last tag. A breaking change raises the major
+   version, `feat` raises the minor version, and every other commit raises the patch version.
+2. It tests and builds ogorek on every platform.
+3. It pushes a commit with the new version to `main` and tags it.
+4. It creates the GitHub release with the changelog and the binaries.
 
 ## License
 
