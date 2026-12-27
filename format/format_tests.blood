@@ -69,6 +69,10 @@ test "aligns tags and comments with the line they belong to" {
     }
 }
 
+test "aligns comments with the line they touch" {
+    provide { std.sys.SystemFs } { assert passes("comments")? }
+}
+
 test "reads the keywords of other languages" {
     provide { std.sys.SystemFs } {
         assert passes("polish")?
@@ -82,9 +86,8 @@ test "keeps a step without text a step" {
 
 test "leaves formatted files of the original test suite unchanged" {
     provide { std.sys.SystemFs } {
-        for name in ["comment-after-background", "comment-after-scenario", "comment-in-a-midst-of-row",
-            "docstring-empty", "escape-new-line", "escape-pipe", "file1", "utf8-with-bom", "file1-with-cr",
-            "file1-with-crlf", "several-scenario-following"] {
+        for name in ["comment-in-a-midst-of-row", "docstring-empty", "escape-new-line", "escape-pipe", "file1",
+            "utf8-with-bom", "file1-with-cr", "file1-with-crlf", "several-scenario-following"] {
             let source = std.sys.Fs.read("testdata/upstream/$name.feature")?
             assert std.bytes.eq(content(source, 2)?, source)
         }

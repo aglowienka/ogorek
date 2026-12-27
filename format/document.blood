@@ -53,31 +53,43 @@ pub fn document(source: [u8], tokens: [ogorek.gherkin.Token], indent: u64) -> st
     let runs = runs_of(tokens)
     // Everything below a rule moves one level to the right.
     let shift: u64 = 0
+    // The padding of the last line written, for a comment that belongs to it.
+    let above: u64 = 0
     let i: u64 = 0
     while i < runs.len() {
         let run = runs[i]
         if run.kind == .RuleLine { shift = 0 }
         let padding = base_padding(run.kind, indent) + shift
         match run.kind {
-            .TagLine | .Comment => {
-                let level = attached_padding(runs, i, indent, shift)
+            .TagLine => {
+                above = attached_padding(runs, i, indent, shift)
+                for t in run.from..run.to { push_tags(mut out, above, tokens[t].trimmed().of(source)) }
+            },
+            .Comment => {
+                let place = comment_place(tokens, runs, i)
+                if place == .Below { above = attached_padding(runs, i, indent, shift) }
                 for t in run.from..run.to {
-                    if run.kind == .Comment {
-                        push_line(mut out, level, ogorek.text.trim(tokens[t].line.of(source)))
+                    if place == .Unchanged {
+                        push_line(mut out, 0, tokens[t].line.of(source))
                     } else {
-                        push_tags(mut out, level, tokens[t].trimmed().of(source))
+                        push_line(mut out, above, ogorek.text.trim(tokens[t].line.of(source)))
                     }
                 }
             },
             .TableRow => {
                 let last = table_end(runs, i)
                 push_table(mut out, padding, source, tokens[run.from..runs[last].to])
+                above = padding
                 i = last
             },
-            .Other => push_text(mut out, source, tokens, runs, i, indent, padding),
+            .Other => {
+                above = if describes_feature(runs, i) { indent } else { padding }
+                push_text(mut out, source, tokens, runs, i, indent, above)
+            },
             .Eof => (),
             _ => {
                 for t in run.from..run.to { push_keyword_line(mut out, padding, source, tokens[t]) }
+                above = padding
             },
         }
         if run.kind == .RuleLine { shift = indent }
@@ -86,8 +98,23 @@ pub fn document(source: [u8], tokens: [ogorek.gherkin.Token], indent: u64) -> st
     out
 }
 
-/// The padding of the tags or comments in run `at`: that of the next line they can belong to. A comment that ends the
-/// file lines up with the scenarios.
+/// What a comment lines up with.
+@derive(Copy, std.Eq)
+priv enum Place { Above, Below, Unchanged }
+
+/// The place of the comments in run `at`. They belong to the line they touch. If they touch two lines, they belong to
+/// the one they are aligned with in the source.
+priv fn comment_place(tokens: [ogorek.gherkin.Token], runs: [Run], at: u64) -> Place {
+    let run = runs[at]
+    let touches_above = at > 0 && runs[at - 1].kind != .Empty
+    let touches_below = at + 1 < runs.len() && runs[at + 1].kind != .Empty && runs[at + 1].kind != .Eof
+    if !touches_above { return if touches_below { .Below } else { .Unchanged } }
+    if !touches_below { return .Above }
+    let indent = tokens[run.from].indent
+    if indent == tokens[run.from - 1].indent && indent != tokens[run.to].indent { .Above } else { .Below }
+}
+
+/// The padding of the tags or comments in run `at` that belong to the next line.
 priv fn attached_padding(runs: [Run], at: u64, indent: u64, shift: u64) -> u64 {
     for i in at + 1..runs.len() {
         let kind = runs[i].kind
@@ -162,8 +189,7 @@ priv fn push_text(mut out: std.bytes.Bytes, source: [u8], tokens: [ogorek.gherki
         push_doc_string(mut out, source, lines, opening.indent, indent, padding)
         return
     }
-    let level = if describes_feature(runs, at) { indent } else { padding }
-    for line in lines { push_line(mut out, level, ogorek.text.trim(line.line.of(source))) }
+    for line in lines { push_line(mut out, padding, ogorek.text.trim(line.line.of(source))) }
 }
 
 priv fn describes_feature(runs: [Run], at: u64) -> bool {
