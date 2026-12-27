@@ -1,6 +1,6 @@
 # Third-party licenses
 
-ogorek is a port of [augurken](https://github.com/judimator/augurken), whose license is in [LICENSE](LICENSE).
+ogorek started as a port of [augurken](https://github.com/judimator/augurken), whose license is in [LICENSE](LICENSE).
 It also contains code and data derived from the projects below.
 
 ## The Go Authors
