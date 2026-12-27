@@ -70,7 +70,10 @@ test "aligns tags and comments with the line they belong to" {
 }
 
 test "aligns comments with the line they touch" {
-    provide { std.sys.SystemFs } { assert passes("comments")? }
+    provide { std.sys.SystemFs } {
+        assert passes("comments")?
+        assert passes("comments-below-description")?
+    }
 }
 
 test "reads the keywords of other languages" {

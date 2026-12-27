@@ -106,12 +106,18 @@ priv enum Place { Above, Below, Unchanged }
 /// the one they are aligned with in the source.
 priv fn comment_place(tokens: [ogorek.gherkin.Token], runs: [Run], at: u64) -> Place {
     let run = runs[at]
-    let touches_above = at > 0 && runs[at - 1].kind != .Empty
-    let touches_below = at + 1 < runs.len() && runs[at + 1].kind != .Empty && runs[at + 1].kind != .Eof
+    let touches_above = run.from > 0 && !is_blank(tokens[run.from - 1])
+    let touches_below = run.to < tokens.len() && tokens[run.to].kind != .Eof && !is_blank(tokens[run.to])
     if !touches_above { return if touches_below { .Below } else { .Unchanged } }
     if !touches_below { return .Above }
     let indent = tokens[run.from].indent
     if indent == tokens[run.from - 1].indent && indent != tokens[run.to].indent { .Above } else { .Below }
+}
+
+/// Unlike the kind `.Empty`, this includes the blank lines of a description.
+priv fn is_blank(token: ogorek.gherkin.Token) -> bool {
+    let text = token.trimmed()
+    token.kind != .Eof && text.from == text.to
 }
 
 /// The padding of the tags or comments in run `at` that belong to the next line.
