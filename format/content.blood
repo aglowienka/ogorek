@@ -1,0 +1,49 @@
+/// Formats the raw bytes of a feature file.
+namespace ogorek.format
+
+pub struct FormatError { message: str }
+
+@derive(Copy, Eq)
+priv enum LineBreak {
+    Lf
+    Cr
+    CrLf
+}
+
+/// The style of the first line break. A file without any gets `\n`.
+priv fn line_break(d: [u8]) -> LineBreak {
+    for i in 0..d.len() {
+        if d[i] == '\n' { return .Lf }
+        if d[i] == '\r' { return if i + 1 < d.len() && d[i + 1] == '\n' { .CrLf } else { .Cr } }
+    }
+    .Lf
+}
+
+/// Answers the formatted file as UTF-8, with the line breaks and the byte order mark it had.
+pub fn content(raw: [u8], indent: u64) -> std.bytes.Bytes fails { FormatError } {
+    let text = ogorek.encoding.to_utf8(raw) catch { e => fail FormatError { message: e.message.clone() } }
+    let mark: u64 = if text.view_of().starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let style = line_break(text)
+    let source = std.bytes.Bytes.with_capacity(text.len())
+    for i in mark..text.len() {
+        let c = text.byte(i)
+        if c != '\r' || style == .Lf {
+            source.push_byte(c)
+        } else if style == .Cr || i + 1 == text.len() || text.byte(i + 1) != '\n' {
+            source.push_byte(if style == .Cr { '\n' } else { c })
+        }
+    }
+    let tokens = ogorek.gherkin.parse(source) catch { e => fail FormatError { message: e.message.clone() } }
+    let formatted = document(source, tokens, indent)
+    let out = std.bytes.Bytes.with_capacity(formatted.len() + formatted.len() / 16 + mark)
+    out.push_bytes(text.view_of()[..mark])
+    for c in formatted.view_of() {
+        if c != '\n' {
+            out.push_byte(c)
+            continue
+        }
+        if style != .Lf { out.push_byte('\r') }
+        if style != .Cr { out.push_byte('\n') }
+    }
+    out
+}

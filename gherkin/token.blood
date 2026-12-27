@@ -1,0 +1,82 @@
+/// The classified lines of a feature file. Tokens hold offsets, so they stay valid next to the source.
+namespace ogorek.gherkin
+
+@derive(Copy, Eq)
+pub enum TokenKind {
+    Eof
+    Empty
+    Comment
+    TagLine
+    FeatureLine
+    RuleLine
+    BackgroundLine
+    ScenarioLine
+    ExamplesLine
+    StepLine
+    DocStringSeparator
+    TableRow
+    Language
+    Other
+}
+
+/// The name error messages use, as the official Gherkin parsers print it.
+pub fn TokenKind.name(kind: TokenKind) -> str {
+    match kind {
+        .Eof => "#EOF",
+        .Empty => "#Empty",
+        .Comment => "#Comment",
+        .TagLine => "#TagLine",
+        .FeatureLine => "#FeatureLine",
+        .RuleLine => "#RuleLine",
+        .BackgroundLine => "#BackgroundLine",
+        .ScenarioLine => "#ScenarioLine",
+        .ExamplesLine => "#ExamplesLine",
+        .StepLine => "#StepLine",
+        .DocStringSeparator => "#DocStringSeparator",
+        .TableRow => "#TableRow",
+        .Language => "#Language",
+        .Other => "#Other",
+    }
+}
+
+/// A half-open byte range of the source.
+@derive(Copy, Eq)
+pub struct Span {
+    from: u64
+    to: u64
+}
+
+pub fn Span.of(s: Span, source: [u8]) -> [u8] from { source } { source[s.from..s.to] }
+
+/// One line of the source.
+@derive(Copy)
+pub struct Token {
+    kind: TokenKind
+    /// The whole line without its line break.
+    line: Span
+    /// How many spaces and tabs the line starts with.
+    indent: u64
+    /// The keyword of a title, a step or a doc string separator. Empty for other kinds.
+    keyword: Span
+    /// What follows the keyword and its colon.
+    text: Span
+}
+
+/// The line without its indentation.
+pub fn Token.trimmed(t: Token) -> Span { Span { from: t.line.from + t.indent, to: t.line.to } }
+
+pub struct ParseError { message: str }
+
+@derive(Copy, Eq)
+pub enum Lookahead {
+    None
+    Scenario
+    Examples
+}
+
+@derive(Copy)
+pub struct Transition {
+    kind: TokenKind
+    lookahead: Lookahead
+    next: u64
+}

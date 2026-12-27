@@ -1,0 +1,80 @@
+namespace ogorek.format
+
+/// The cells of a table row as they stand in the file, with their escapes.
+priv struct Row {
+    cells: Vec<Vec<u8>>
+    /// What follows the last `|`.
+    rest: Vec<u8>
+}
+
+/// Writes table rows, and the comments between them, with aligned columns.
+pub fn push_table(mut out: std.bytes.Bytes, padding: u64, source: [u8], tokens: [ogorek.gherkin.Token]) {
+    let rows: Vec<Row> = Vec.new()
+    let widths: Vec<u64> = Vec.new()
+    for token in tokens {
+        if token.kind != .TableRow { continue }
+        let row = read_row(token.trimmed().of(source))
+        for i in 0..row.cells.len() {
+            let width = ogorek.text.char_count(row.cells[i])
+            if i == widths.len() { widths.push(width) } else if widths[i] < width { widths[i] = width }
+        }
+        rows.push(move row)
+    }
+    let next: u64 = 0
+    for token in tokens {
+        if token.kind == .TableRow {
+            push_row(mut out, padding, rows[next], widths)
+            next += 1
+        } else {
+            push_line(mut out, padding, ogorek.text.trim(token.line.of(source)))
+        }
+    }
+}
+
+priv fn push_row(mut out: std.bytes.Bytes, padding: u64, row: Row, widths: Vec<u64>) {
+    let line = std.bytes.Bytes.new()
+    for i in 0..row.cells.len() {
+        line.push_str("| ")
+        line.push_bytes(row.cells[i])
+        for _ in ogorek.text.char_count(row.cells[i])..widths[i] + 1 { line.push_byte(' ') }
+    }
+    line.push_byte('|')
+    if row.rest.len() > 0 {
+        line.push_byte(' ')
+        line.push_bytes(row.rest)
+    }
+    push_line(mut out, padding, line)
+}
+
+priv fn read_row(text: [u8]) -> Row {
+    let cells: Vec<Vec<u8>> = Vec.new()
+    let from: u64 = 1
+    let at: u64 = 1
+    while at < text.len() {
+        if text[at] == '|' {
+            cells.push(compact(ogorek.text.trim(text[from..at])))
+            from = at + 1
+        }
+        at += if text[at] == '\\' { 2 } else { 1 }
+    }
+    Row { cells: move cells, rest: ogorek.text.trim(text[from..]).to_vec() }
+}
+
+/// Removes the white space between the items of a JSON cell. Answers any other cell as it is.
+priv fn compact(cell: [u8]) -> Vec<u8> {
+    let s = ogorek.json.Scanner.new(false)
+    let out = std.bytes.Bytes.with_capacity(cell.len())
+    let at: u64 = 0
+    while at < cell.len() {
+        // JSON sees the cell without its table escapes, and the result keeps them.
+        let escaped = cell[at] == '\\' && at + 1 < cell.len()
+        let code = if escaped { cell[at + 1] } else { 0 }
+        let size: u64 = if escaped && (code == 'n' || code == '|' || code == '\\') { 2 } else { 1 }
+        let value: u8 = if size == 1 { cell[at] } else if code == 'n' { '\n' } else { code }
+        let event = s.step(value)
+        if event == .Error { return cell.to_vec() }
+        if event != .Space { out.push_bytes(cell[at..at + size]) }
+        at += size
+    }
+    if s.finish() { out.into_vec() } else { cell.to_vec() }
+}

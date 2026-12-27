@@ -1,0 +1,242 @@
+/// Turns file contents into UTF-8. The decoders follow the WHATWG encoding standard, as `golang.org/x/text` does.
+namespace ogorek.encoding
+
+pub struct DecodeError { message: str }
+
+/// Detects the encoding of `d` and answers its text as UTF-8. Refuses text that it cannot decode in full, because
+/// writing it back would lose characters.
+pub fn to_utf8(d: [u8]) -> std.bytes.Bytes fails { DecodeError } { decode(d, detect(d))? }
+
+pub fn decode(d: [u8], charset: Charset) -> std.bytes.Bytes fails { DecodeError } {
+    match charset {
+        .Utf8 => {
+            let out = std.bytes.Bytes.with_capacity(d.len())
+            if !d.is_valid_utf8() { fail undecodable(d, first_invalid(d), charset) }
+            out.push_bytes(d)
+            out
+        },
+        .Utf16Be | .Utf16Le => utf16(d, charset)?,
+        .Iso8859_1 | .Windows1252 => single_byte(d, WINDOWS_1252, charset)?,
+        .Iso8859_2 => single_byte(d, ISO_8859_2, charset)?,
+        .Iso8859_5 => single_byte(d, ISO_8859_5, charset)?,
+        .Iso8859_6 => single_byte(d, ISO_8859_6, charset)?,
+        .Iso8859_7 => single_byte(d, ISO_8859_7, charset)?,
+        .Iso8859_8 => single_byte(d, ISO_8859_8, charset)?,
+        .Iso8859_9 | .Windows1254 => single_byte(d, WINDOWS_1254, charset)?,
+        .Windows1250 => single_byte(d, WINDOWS_1250, charset)?,
+        .Windows1251 => single_byte(d, WINDOWS_1251, charset)?,
+        .Windows1253 => single_byte(d, WINDOWS_1253, charset)?,
+        .Windows1255 => single_byte(d, WINDOWS_1255, charset)?,
+        .Windows1256 => single_byte(d, WINDOWS_1256, charset)?,
+        .Koi8R => single_byte(d, KOI8_R, charset)?,
+        .ShiftJis | .EucJp | .EucKr | .Big5 => multi_byte(d, charset)?,
+        .Iso2022Jp => iso2022_jp(d)?,
+        .Utf32 | .Gb18030 | .Iso2022Kr | .Iso2022Cn => {
+            fail DecodeError { message: "unsupported charset: \"${charset.name()}\"" }
+        },
+    }
+}
+
+priv fn undecodable(d: [u8], at: u64, charset: Charset) -> DecodeError {
+    let line = d[..at].count_byte('\n') + 1
+    DecodeError { message: "line $line is not valid ${charset.name()}" }
+}
+
+priv fn first_invalid(d: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < d.len() {
+        let decoded = try std.bytes.decode_utf8_at(d, at)
+        if decoded is .Ok(c) { at += c.len } else { break }
+    }
+    at
+}
+
+priv fn single_byte(d: [u8], table: [u16; 128], charset: Charset) -> std.bytes.Bytes fails { DecodeError } {
+    let out = std.bytes.Bytes.with_capacity(d.len() + d.len() / 4)
+    for i in 0..d.len() {
+        let c = d[i]
+        if c < 0x80 {
+            out.push_byte(c)
+            continue
+        }
+        let scalar = table[c.to_u64() - 0x80]
+        if scalar == 0xFFFD { fail undecodable(d, i, charset) }
+        let _ = out.push_scalar(scalar.to_u32())
+    }
+    out
+}
+
+priv fn utf16(d: [u8], charset: Charset) -> std.bytes.Bytes fails { DecodeError } {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let at: u64 = 0
+    while at < d.len() {
+        if at + 2 > d.len() { fail undecodable(d, at, charset) }
+        let unit = utf16_unit(d, at, charset)
+        let start = at
+        at += 2
+        if unit < 0xD800 || unit > 0xDFFF {
+            let _ = out.push_scalar(unit)
+            continue
+        }
+        if unit > 0xDBFF || at + 2 > d.len() { fail undecodable(d, start, charset) }
+        let low = utf16_unit(d, at, charset)
+        if low < 0xDC00 || low > 0xDFFF { fail undecodable(d, start, charset) }
+        at += 2
+        let _ = out.push_scalar(0x10000 + (unit - 0xD800) * 1024 + (low - 0xDC00))
+    }
+    out
+}
+
+priv fn utf16_unit(d: [u8], at: u64, charset: Charset) -> u32 {
+    let unit = if charset == .Utf16Be { d.load_u16_be(at) } else { d.load_u16_le(at) }
+    unit.to_u32()
+}
+
+/// A decoded character. A `scalar` of 0 marks bytes that stand for none.
+@derive(Copy)
+priv struct Read { scalar: u32, size: u64 = 2 }
+
+const NOTHING: Read = Read { scalar: 0 }
+
+priv fn multi_byte(d: [u8], charset: Charset) -> std.bytes.Bytes fails { DecodeError } {
+    let out = std.bytes.Bytes.with_capacity(d.len() * 2)
+    let at: u64 = 0
+    while at < d.len() {
+        if d[at] < 0x80 {
+            out.push_byte(d[at])
+            at += 1
+            continue
+        }
+        let second: u8 = if at + 1 < d.len() { d[at + 1] } else { 0 }
+        let third: u8 = if at + 2 < d.len() { d[at + 2] } else { 0 }
+        let read = match charset {
+            .ShiftJis => shift_jis(d[at], second),
+            .EucJp => euc_jp(d[at], second, third),
+            .EucKr => euc_kr(d[at], second),
+            _ => big5(d[at], second),
+        }
+        if read.scalar == 0 { fail undecodable(d, at, charset) }
+        let _ = out.push_scalar(read.scalar)
+        // Big5 has four letters with two accents, and Unicode writes the second one apart.
+        if charset == .Big5 && (read.scalar == 0xCA || read.scalar == 0xEA) && d[at] == 0x88 {
+            if second == 0x62 || second == 0xA3 { let _ = out.push_scalar(0x304) }
+            if second == 0x64 || second == 0xA5 { let _ = out.push_scalar(0x30C) }
+        }
+        at += read.size
+    }
+    out
+}
+
+priv fn jis0208(index: u64) -> u32 { if index < JIS0208.len() { JIS0208[index].to_u32() } else { 0 } }
+
+priv fn jis0212(index: u64) -> u32 { if index < JIS0212.len() { JIS0212[index].to_u32() } else { 0 } }
+
+priv fn shift_jis(first: u8, second: u8) -> Read {
+    if first == 0x80 { return Read { scalar: 0x80, size: 1 } }
+    if first >= 0xA1 && first < 0xE0 { return Read { scalar: 0xFF61 + (first - 0xA1).to_u32(), size: 1 } }
+    if first == 0xA0 || first >= 0xFD || second < 0x40 || second == 0x7F || second >= 0xFD { return NOTHING }
+    let row = (first - if first < 0xA0 { 0x81 } else { 0xC1 }).to_u64()
+    let column = (second - if second < 0x7F { 0x40 } else { 0x41 }).to_u64()
+    Read { scalar: jis0208(row * 188 + column) }
+}
+
+priv fn euc_jp(first: u8, second: u8, third: u8) -> Read {
+    if first == 0x8E && second >= 0xA1 && second <= 0xDF {
+        return Read { scalar: 0xFF61 + (second - 0xA1).to_u32() }
+    }
+    if first == 0x8F {
+        if !in_94(second) || !in_94(third) { return NOTHING }
+        return Read { scalar: jis0212((second - 0xA1).to_u64() * 94 + (third - 0xA1).to_u64()), size: 3 }
+    }
+    if !in_94(first) || !in_94(second) { return NOTHING }
+    Read { scalar: jis0208((first - 0xA1).to_u64() * 94 + (second - 0xA1).to_u64()) }
+}
+
+priv fn in_94(c: u8) -> bool { c >= 0xA1 && c <= 0xFE }
+
+priv fn euc_kr(first: u8, second: u8) -> Read {
+    if first < 0x81 || first == 0xFF || second == 0xFF { return NOTHING }
+    let index: u64 = 0
+    if first < 0xC7 {
+        let column: u8 = if second >= 0x41 && second < 0x5B {
+            second - 0x41
+        } else if second >= 0x61 && second < 0x7B {
+            second - 0x61 + 26
+        } else if second >= 0x81 {
+            second - 0x81 + 52
+        } else {
+            return NOTHING
+        }
+        index = (first - 0x81).to_u64() * 178 + column.to_u64()
+    } else {
+        if second < 0xA1 { return NOTHING }
+        index = 70 * 178 + (first - 0xC7).to_u64() * 94 + (second - 0xA1).to_u64()
+    }
+    if index < EUC_KR.len() { Read { scalar: EUC_KR[index].to_u32() } } else { NOTHING }
+}
+
+priv fn big5(first: u8, second: u8) -> Read {
+    if first < 0x81 || first == 0xFF || second < 0x40 || second == 0xFF || (second >= 0x7F && second < 0xA1) {
+        return NOTHING
+    }
+    if first == 0x88 && (second == 0x62 || second == 0x64) { return Read { scalar: 0xCA } }
+    if first == 0x88 && (second == 0xA3 || second == 0xA5) { return Read { scalar: 0xEA } }
+    let column = second - if second < 0x7F { 0x40 } else { 0x62 }
+    let index = (first - 0x81).to_u64() * 157 + column.to_u64()
+    if index < BIG5.len() { Read { scalar: BIG5[index] } } else { NOTHING }
+}
+
+@derive(Copy, Eq)
+priv enum JisSet {
+    Ascii
+    Katakana
+    Jis0208
+    Jis0212
+}
+
+priv fn iso2022_jp(d: [u8]) -> std.bytes.Bytes fails { DecodeError } {
+    let out = std.bytes.Bytes.with_capacity(d.len() * 2)
+    let set: JisSet = .Ascii
+    let at: u64 = 0
+    while at < d.len() {
+        let c = d[at]
+        if c == 0x1B {
+            let rest = d[at + 1..]
+            let wide = rest.starts_with("$(D")
+            if rest.starts_with("$@") || rest.starts_with("$$B") {
+                set = .Jis0208
+            } else if wide {
+                set = .Jis0212
+            } else if rest.starts_with("(B") || rest.starts_with("(J") {
+                set = .Ascii
+            } else if rest.starts_with("(I") {
+                set = .Katakana
+            } else {
+                fail undecodable(d, at, .Iso2022Jp)
+            }
+            at += if wide { 4 } else { 3 }
+            continue
+        }
+        // A line break always ends a two-byte run.
+        if set == .Ascii || c == '\n' {
+            if set != .Katakana { set = .Ascii }
+            out.push_byte(c)
+            at += 1
+            continue
+        }
+        if set == .Katakana {
+            if c < 0x21 || c >= 0x60 { fail undecodable(d, at, .Iso2022Jp) }
+            let _ = out.push_scalar(0xFF61 + (c - 0x21).to_u32())
+            at += 1
+            continue
+        }
+        let second: u8 = if at + 1 < d.len() { d[at + 1] } else { 0 }
+        if c < 0x21 || c > 0x7E || second < 0x21 || second > 0x7E { fail undecodable(d, at, .Iso2022Jp) }
+        let index = (c - 0x21).to_u64() * 94 + (second - 0x21).to_u64()
+        let scalar = if set == .Jis0208 { jis0208(index) } else { jis0212(index) }
+        if scalar == 0 { fail undecodable(d, at, .Iso2022Jp) }
+        let _ = out.push_scalar(scalar)
+        at += 2
+    }
+    out
+}

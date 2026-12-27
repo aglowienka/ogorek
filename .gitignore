@@ -1,0 +1,7 @@
+.blood/
+*.o
+*.obj
+*.exe
+/ogorek
+/dist/
+__pycache__/

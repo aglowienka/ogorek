@@ -1,0 +1,221 @@
+/// The line parser of Cucumber's Gherkin v28, driven by its generated state table.
+namespace ogorek.gherkin
+
+priv struct Matcher {
+    dialect: Dialect
+    /// The quote character of the open doc string, or 0.
+    quote: u8 = 0
+}
+
+@derive(Copy)
+priv struct Line {
+    span: Span
+    indent: u64
+    eof: bool = false
+}
+
+priv fn Line.trimmed(l: Line) -> Span { Span { from: l.span.from + l.indent, to: l.span.to } }
+
+priv fn Line.token(l: Line, kind: TokenKind) -> Token {
+    let start = l.span.from + l.indent
+    Token { kind, line: l.span, indent: l.indent, keyword: Span { from: start, to: start }, text: l.trimmed() }
+}
+
+/// Classifies every line of `source`, which must use `\n` line breaks. Stops at the first error.
+pub fn parse(source: [u8]) -> Vec<Token> fails { ParseError } {
+    let .Some(dialect) = Dialect.find("en") else { fail ParseError { message: "Language not supported: en" } }
+    let m = Matcher { dialect: move dialect }
+    let lines = split_lines(source)
+    let tokens: Vec<Token> = Vec.with_capacity(lines.len())
+    let state: u64 = 0
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let from = STATE_STARTS[state]
+        let to = STATE_STARTS[state + 1]
+        for t in from..to {
+            let step = TRANSITIONS[t]
+            let .Some(token) = matcher_match(mut m, step.kind, source, line, i + 1)? else { continue }
+            if !step.lookahead.holds(m, source, lines, i + 1) { continue }
+            if step.kind != .Eof { tokens.push(token) }
+            state = step.next
+            break
+        } else {
+            fail unexpected(source, line, i + 1, from, to)
+        }
+    }
+    tokens
+}
+
+/// The lines of `source`, closed by an end-of-file line.
+priv fn split_lines(source: [u8]) -> Vec<Line> {
+    let lines: Vec<Line> = Vec.new()
+    let at: u64 = 0
+    while at < source.len() {
+        let end = std.bytes.find_byte(source, at, source.len(), '\n')
+        let to = if end > at && source[end - 1] == '\r' { end - 1 } else { end }
+        let indent: u64 = 0
+        while at + indent < to && (source[at + indent] == ' ' || source[at + indent] == '\t') { indent += 1 }
+        lines.push(Line { span: Span { from: at, to }, indent })
+        at = end + 1
+    }
+    let end = source.len()
+    lines.push(Line { span: Span { from: end, to: end }, indent: 0, eof: true })
+    lines
+}
+
+/// Whether the first line after the tags, comments and blank lines is the one the transition needs.
+priv fn Lookahead.holds(l: Lookahead, m: Matcher, source: [u8], lines: Vec<Line>, from: u64) -> bool {
+    if l == .None { return true }
+    for i in from..lines.len() {
+        let line = lines[i]
+        if line.eof { return false }
+        let text = line.trimmed().of(source)
+        if text.len() == 0 || text[0] == '#' || text[0] == '@' { continue }
+        let keywords = if l == .Scenario { m.dialect.scenario.view_of() } else { m.dialect.examples.view_of() }
+        return title_keyword(text, keywords) is .Some(_)
+    }
+    false
+}
+
+priv fn unexpected(source: [u8], line: Line, number: u64, from: u64, to: u64) -> ParseError {
+    let expected = ""
+    for t in from..to {
+        let kind = TRANSITIONS[t].kind
+        if t > from && TRANSITIONS[t - 1].kind == kind { continue }
+        if t > from { expected.push(", ") }
+        expected.push(kind.name())
+    }
+    if line.eof { return error_at(number, 0, "unexpected end of file, expected: $expected") }
+    let text = std.text.from_utf8_lossy(line.span.of(source))
+    error_at(number, line.indent + 1, "expected: $expected, got '$text'")
+}
+
+priv fn error_at(line: u64, column: u64, message: str) -> ParseError {
+    ParseError { message: "Parser errors:\n($line:$column): $message" }
+}
+
+priv fn title_keyword(text: [u8], keywords: [str]) -> Option<u64> {
+    for keyword in keywords {
+        let n = keyword.len()
+        if text.len() > n && text[n] == ':' && text.starts_with(keyword) { return .Some(n) }
+    }
+    .None
+}
+
+/// Tries to read `line` as `kind`, and updates the doc string and language state when it is one.
+priv fn matcher_match(mut m: Matcher, kind: TokenKind, source: [u8], line: Line, number: u64) -> Option<Token>
+    fails { ParseError }
+{
+    if line.eof || kind == .Eof {
+        return if line.eof && kind == .Eof { .Some(line.token(.Eof)) } else { .None }
+    }
+    let text = line.trimmed().of(source)
+    let token = line.token(kind)
+    match kind {
+        .Empty => if text.len() == 0 { .Some(token) } else { .None },
+        .Comment => if text.starts_with("#") { .Some(token) } else { .None },
+        .TagLine => {
+            if !text.starts_with("@") { return .None }
+            check_tags(source, token, number)?
+            .Some(token)
+        },
+        .TableRow => if text.starts_with("|") { .Some(token) } else { .None },
+        .FeatureLine => title(source, token, m.dialect.feature),
+        .RuleLine => title(source, token, m.dialect.rule),
+        .BackgroundLine => title(source, token, m.dialect.background),
+        .ScenarioLine => title(source, token, m.dialect.scenario),
+        .ExamplesLine => title(source, token, m.dialect.examples),
+        .StepLine => {
+            for keyword in m.dialect.step {
+                if text.starts_with(keyword) { return .Some(split_keyword(source, token, keyword.len(), 0)) }
+            }
+            .None
+        },
+        .DocStringSeparator => doc_string_separator(mut m, source, token),
+        .Language => {
+            let .Some(name) = language_name(text) else { return .None }
+            let .Some(dialect) = Dialect.find(name) else {
+                fail error_at(number, line.indent + 1, "Language not supported: $name")
+            }
+            m.dialect = move dialect
+            .Some(token)
+        },
+        .Other => .Some(token),
+        .Eof => .None,
+    }
+}
+
+priv fn title(source: [u8], token: Token, keywords: [str]) -> Option<Token> {
+    let .Some(n) = title_keyword(token.trimmed().of(source), keywords) else { return .None }
+    .Some(split_keyword(source, token, n, 1))
+}
+
+/// Splits `token` after a keyword of `length` bytes and `gap` separator bytes, and trims spaces off the text.
+priv fn split_keyword(source: [u8], token: Token, length: u64, gap: u64) -> Token {
+    let start = token.trimmed().from
+    let from = start + length + gap
+    let to = token.line.to
+    while from < to && source[from] == ' ' { from += 1 }
+    while to > from && source[to - 1] == ' ' { to -= 1 }
+    Token { keyword: Span { from: start, to: start + length }, text: Span { from, to }, ..token }
+}
+
+priv fn doc_string_separator(mut m: Matcher, source: [u8], token: Token) -> Option<Token> {
+    let text = token.trimmed().of(source)
+    let found: u8 = if text.starts_with("\"\"\"") { '"' } else if text.starts_with("```") { '`' } else { 0 }
+    if found == 0 || (m.quote != 0 && m.quote != found) { return .None }
+    m.quote = if m.quote == 0 { found } else { 0 }
+    .Some(split_keyword(source, token, 3, 0))
+}
+
+/// Reads the name in `# language: name`.
+priv fn language_name(text: [u8]) -> Option<str> {
+    let at: u64 = 0
+    skip_blanks(text, mut at)
+    if at >= text.len() || text[at] != '#' { return .None }
+    at += 1
+    skip_blanks(text, mut at)
+    if !text[at..].starts_with("language") { return .None }
+    at += 8
+    skip_blanks(text, mut at)
+    if at >= text.len() || text[at] != ':' { return .None }
+    at += 1
+    skip_blanks(text, mut at)
+    let from = at
+    while at < text.len() && (std.text.is_ascii_alpha(text[at]) || text[at] == '-' || text[at] == '_') { at += 1 }
+    let to = at
+    skip_blanks(text, mut at)
+    if from == to || at < text.len() { return .None }
+    .Some(std.text.from_utf8_lossy(text[from..to]))
+}
+
+/// The white space of the Gherkin grammar, which is narrower than Unicode's.
+pub fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == 0x0C || c == '\r' }
+
+priv fn skip_blanks(text: [u8], mut at: u64) {
+    while at < text.len() && is_blank(text[at]) { at += 1 }
+}
+
+/// Where the comment at the end of a tag line starts, or the end of the line.
+pub fn tag_comment_start(text: [u8]) -> u64 {
+    for i in 1..text.len() {
+        if text[i] == '#' && is_blank(text[i - 1]) { return i }
+    }
+    text.len()
+}
+
+priv fn check_tags(source: [u8], token: Token, number: u64) fails { ParseError } {
+    let line = token.trimmed().of(source)
+    let text = line[..tag_comment_start(line)]
+    let column = token.indent + 1
+    let from: u64 = 1
+    while from <= text.len() {
+        let to = std.bytes.find_byte(text, from, text.len(), '@')
+        let name = ogorek.text.trim_end(text[from..to])
+        for c in name {
+            if is_blank(c) { fail error_at(number, column, "A tag may not contain whitespace") }
+        }
+        if name.len() > 0 { column += ogorek.text.char_count(text[from..to]) + 1 }
+        from = to + 1
+    }
+}

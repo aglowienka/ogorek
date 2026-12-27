@@ -1,0 +1,194 @@
+/// Lays out a parsed feature file.
+namespace ogorek.format
+
+/// Consecutive tokens of one kind.
+@derive(Copy)
+priv struct Run {
+    kind: ogorek.gherkin.TokenKind
+    from: u64
+    to: u64
+}
+
+priv fn runs_of(tokens: [ogorek.gherkin.Token]) -> Vec<Run> {
+    let runs: Vec<Run> = Vec.new()
+    for i in 0..tokens.len() {
+        let kind = tokens[i].kind
+        if i > 0 && tokens[i - 1].kind == kind {
+            let last = runs.len() - 1
+            runs[last].to = i + 1
+        } else {
+            runs.push(Run { kind, from: i, to: i + 1 })
+        }
+    }
+    runs
+}
+
+/// Appends one line, indented unless it is blank.
+pub fn push_line(mut out: std.bytes.Bytes, padding: u64, line: [u8]) {
+    let end = line.len()
+    while end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t') { end -= 1 }
+    if end > 0 {
+        push_padding(mut out, padding)
+        out.push_bytes(line[..end])
+    }
+    out.push_byte('\n')
+}
+
+priv fn push_padding(mut out: std.bytes.Bytes, padding: u64) {
+    for _ in 0..padding { out.push_byte(' ') }
+}
+
+priv fn base_padding(kind: ogorek.gherkin.TokenKind, indent: u64) -> u64 {
+    match kind {
+        .RuleLine | .BackgroundLine | .ScenarioLine => indent,
+        .StepLine | .ExamplesLine => 2 * indent,
+        .DocStringSeparator | .TableRow | .Other => 3 * indent,
+        _ => 0,
+    }
+}
+
+/// Formats the document `tokens` were read from. Lines of the result end with `\n`.
+pub fn document(source: [u8], tokens: [ogorek.gherkin.Token], indent: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(source.len() + source.len() / 4)
+    let runs = runs_of(tokens)
+    // Everything below a rule moves one level to the right.
+    let shift: u64 = 0
+    let i: u64 = 0
+    while i < runs.len() {
+        let run = runs[i]
+        if run.kind == .RuleLine { shift = 0 }
+        let padding = base_padding(run.kind, indent) + shift
+        match run.kind {
+            .TagLine | .Comment => {
+                let level = attached_padding(runs, i, indent, shift)
+                for t in run.from..run.to {
+                    if run.kind == .Comment {
+                        push_line(mut out, level, ogorek.text.trim(tokens[t].line.of(source)))
+                    } else {
+                        push_tags(mut out, level, tokens[t].trimmed().of(source))
+                    }
+                }
+            },
+            .TableRow => {
+                let last = table_end(runs, i)
+                push_table(mut out, padding, source, tokens[run.from..runs[last].to])
+                i = last
+            },
+            .Other => push_text(mut out, source, tokens, runs, i, indent, padding),
+            .Eof => (),
+            _ => {
+                for t in run.from..run.to { push_keyword_line(mut out, padding, source, tokens[t]) }
+            },
+        }
+        if run.kind == .RuleLine { shift = indent }
+        i += 1
+    }
+    out
+}
+
+/// The padding of the tags or comments in run `at`: that of the next line they can belong to. A comment that ends the
+/// file lines up with the scenarios.
+priv fn attached_padding(runs: [Run], at: u64, indent: u64, shift: u64) -> u64 {
+    for i in at + 1..runs.len() {
+        let kind = runs[i].kind
+        if kind == .TagLine || kind == .Comment || kind == .Empty { continue }
+        let base = base_padding(kind, indent)
+        return if kind == .RuleLine || base == 0 { base } else { base + shift }
+    }
+    indent + shift
+}
+
+/// The run that ends the table starting at run `at`. Comments between two rows belong to the table.
+priv fn table_end(runs: [Run], at: u64) -> u64 {
+    let last = at
+    while last + 2 < runs.len() && runs[last + 1].kind == .Comment && runs[last + 2].kind == .TableRow { last += 2 }
+    last
+}
+
+priv fn push_keyword_line(mut out: std.bytes.Bytes, padding: u64, source: [u8], token: ogorek.gherkin.Token) {
+    let line = std.bytes.Bytes.new()
+    let keyword = token.keyword.of(source)
+    let text = token.text.of(source)
+    line.push_bytes(keyword)
+    match token.kind {
+        .Empty | .Language | .DocStringSeparator => line.push_bytes(text),
+        .StepLine => {
+            let spaced = token.text.from > token.keyword.to && text.len() > 0
+            // Keywords of some languages, such as Japanese, need no space after them.
+            if spaced && !keyword.ends_with(" ") { line.push_byte(' ') }
+            if ogorek.text.trim(text).len() == 0 {
+                // Without its last space the keyword would no longer be a step.
+                push_padding(mut out, padding)
+                out.push_bytes(line)
+                out.push_byte('\n')
+                return
+            }
+            line.push_bytes(text)
+        },
+        _ => {
+            line.push_str(": ")
+            line.push_bytes(text)
+        },
+    }
+    push_line(mut out, padding, line)
+}
+
+priv fn push_tags(mut out: std.bytes.Bytes, padding: u64, text: [u8]) {
+    let line = std.bytes.Bytes.new()
+    let end = ogorek.gherkin.tag_comment_start(text)
+    let from: u64 = 1
+    while from <= end {
+        let to = std.bytes.find_byte(text, from, end, '@')
+        if from > 1 { line.push_byte(' ') }
+        line.push_byte('@')
+        line.push_bytes(ogorek.text.trim_end(text[from..to]))
+        from = to + 1
+    }
+    if end < text.len() {
+        line.push_byte(' ')
+        line.push_bytes(ogorek.text.trim_end(text[end..]))
+    }
+    push_line(mut out, padding, line)
+}
+
+/// Writes a description or the inside of a doc string.
+priv fn push_text(mut out: std.bytes.Bytes, source: [u8], tokens: [ogorek.gherkin.Token], runs: [Run], at: u64,
+    indent: u64, padding: u64)
+{
+    let run = runs[at]
+    let lines = tokens[run.from..run.to]
+    if at > 0 && runs[at - 1].kind == .DocStringSeparator {
+        let opening = tokens[run.from - 1]
+        push_doc_string(mut out, source, lines, opening.indent, indent, padding)
+        return
+    }
+    let level = if describes_feature(runs, at) { indent } else { padding }
+    for line in lines { push_line(mut out, level, ogorek.text.trim(line.line.of(source))) }
+}
+
+priv fn describes_feature(runs: [Run], at: u64) -> bool {
+    for i in 0..at {
+        let kind = runs[at - 1 - i].kind
+        if kind != .Empty { return kind == .FeatureLine }
+    }
+    false
+}
+
+priv fn push_doc_string(mut out: std.bytes.Bytes, source: [u8], lines: [ogorek.gherkin.Token], opening_indent: u64,
+    indent: u64, padding: u64)
+{
+    let content = std.bytes.Bytes.new()
+    for line in lines {
+        content.push_bytes(line.line.of(source))
+        content.push_byte('\n')
+    }
+    if ogorek.json.indent(content, padding, indent) is .Some(document) {
+        push_line(mut out, padding, document)
+        return
+    }
+    for line in lines {
+        let extra = if line.indent < opening_indent { line.indent } else { opening_indent }
+        let text = line.line.of(source)
+        push_line(mut out, padding, ogorek.text.trim_end(text[extra..]))
+    }
+}

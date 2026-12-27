@@ -1,0 +1,89 @@
+/// The `ogorek` command line.
+namespace ogorek
+
+const VERSION: str = "0.1.0"
+
+@derive(cli.Command)
+pub struct PathArgs {
+    @cli.Command(positional: true, value_name: "file or path", help: "Feature file, or folder to search for them")
+    path: str
+    @cli.Command(short: "i", value_name: "int", help: "Set the indentation for Gherkin features")
+    indent: u64 = 2
+}
+
+@derive(cli.Value, Copy)
+pub enum ShellName {
+    Bash
+    Zsh
+    Fish
+}
+
+@derive(cli.Command)
+pub enum Command {
+    /// Check formatting of gherkin file(s)
+    Check(PathArgs)
+    /// Format gherkin file(s)
+    Format(PathArgs)
+    /// Generate the autocompletion script for the specified shell
+    Completion { @cli.Command(positional: true, help: "Shell to complete in") shell: ShellName }
+}
+
+/// Maps the spellings augurken also accepts to the ones `std.cli` knows.
+pub fn normalize_args(move args: Vec<str>) -> Vec<str> {
+    if args.is_empty() || (args.len() == 1 && args[0] == "help") { return ["--help"] }
+    if args.len() == 1 && args[0] == "-v" { return ["--version"] }
+    if args.len() == 2 && args[0] == "help" { return [args[1].clone(), "--help"] }
+    args
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let plain = (std.sys.Env.var("NO_COLOR") ?? "") != "" || (std.sys.Env.var("TERM") ?? "") == "dumb"
+    run(normalize_args(std.os.args()), !plain && std.sys.Stdio.is_tty(2))
+}
+
+/// Answers 0 on success and 1 after any error, also in the arguments.
+pub fn run(args: Vec<str>, color: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let command = cli.parse_versioned<Command>("ogorek", VERSION, args) catch {
+        usage => return if cli.report(usage) == 0 { 0 } else { 1 },
+    }
+    match command {
+        .Check(options) => process(options, .Check, color),
+        .Format(options) => process(options, .Format, color),
+        .Completion(shell) => complete(shell),
+    }
+}
+
+priv fn process(options: PathArgs, mode: ogorek.format.Mode, color: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let failed = false
+    for outcome in ogorek.format.process(options.path, options.indent, mode) {
+        if outcome.failed {
+            failed = true
+            report(outcome.text, "31", color)
+        } else {
+            report("formatted: ${outcome.text}", "32", color)
+        }
+    }
+    if !failed { return 0 }
+    std.sys.Stdio.eprintln("Error: error occurred while formatting file/folder")
+    1
+}
+
+priv fn report(text: str, code: str, color: bool) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(if color { "\u{1B}[${code}m$text\u{1B}[0m" } else { text })
+}
+
+priv fn complete(shell: ShellName) -> u8 needs { std.sys.Stdio } {
+    let target: cli.Shell = match shell {
+        .Bash => .Bash,
+        .Zsh => .Zsh,
+        .Fish => .Fish,
+    }
+    let spec = cli.with_version(cli.describe<Command>("ogorek"), VERSION)
+    std.sys.Stdio.write_out(cli.complete(spec, target)) catch {
+        e => {
+            report("${e.path}: ${e.kind}", "31", false)
+            return 1
+        },
+    }
+    0
+}

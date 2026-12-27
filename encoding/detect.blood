@@ -1,0 +1,202 @@
+/// Guesses the encoding of a file. The statistics come from ICU's charset detector through saintfish/chardet.
+namespace ogorek.encoding
+
+@derive(Copy, Eq)
+pub enum Charset {
+    Utf8
+    Utf16Be
+    Utf16Le
+    Utf32
+    Iso8859_1
+    Iso8859_2
+    Iso8859_5
+    Iso8859_6
+    Iso8859_7
+    Iso8859_8
+    Iso8859_9
+    Windows1250
+    Windows1251
+    Windows1252
+    Windows1253
+    Windows1254
+    Windows1255
+    Windows1256
+    Koi8R
+    ShiftJis
+    EucJp
+    EucKr
+    Big5
+    Gb18030
+    Iso2022Jp
+    Iso2022Kr
+    Iso2022Cn
+}
+
+pub fn Charset.name(c: Charset) -> str {
+    match c {
+        .Utf8 => "UTF-8",
+        .Utf16Be => "UTF-16BE",
+        .Utf16Le => "UTF-16LE",
+        .Utf32 => "UTF-32",
+        .Iso8859_1 => "ISO-8859-1",
+        .Iso8859_2 => "ISO-8859-2",
+        .Iso8859_5 => "ISO-8859-5",
+        .Iso8859_6 => "ISO-8859-6",
+        .Iso8859_7 => "ISO-8859-7",
+        .Iso8859_8 => "ISO-8859-8",
+        .Iso8859_9 => "ISO-8859-9",
+        .Windows1250 => "windows-1250",
+        .Windows1251 => "windows-1251",
+        .Windows1252 => "windows-1252",
+        .Windows1253 => "windows-1253",
+        .Windows1254 => "windows-1254",
+        .Windows1255 => "windows-1255",
+        .Windows1256 => "windows-1256",
+        .Koi8R => "KOI8-R",
+        .ShiftJis => "Shift_JIS",
+        .EucJp => "EUC-JP",
+        .EucKr => "EUC-KR",
+        .Big5 => "Big5",
+        .Gb18030 => "GB-18030",
+        .Iso2022Jp => "ISO-2022-JP",
+        .Iso2022Kr => "ISO-2022-KR",
+        .Iso2022Cn => "ISO-2022-CN",
+    }
+}
+
+/// How many bytes the statistics of single-byte encodings look at.
+const SAMPLE: u64 = 8192
+
+/// Answers the encoding `d` is most likely in. Valid UTF-8 is always UTF-8, whatever the statistics say.
+pub fn detect(d: [u8]) -> Charset {
+    if d.is_valid_utf8() {
+        return if d.is_ascii() { escape_charset(d) ?? .Utf8 } else { .Utf8 }
+    }
+    if d.starts_with(b"\xFF\xFE\x00\x00") || d.starts_with(b"\x00\x00\xFE\xFF") { return .Utf32 }
+    if d.starts_with(b"\xFE\xFF") { return .Utf16Be }
+    if d.starts_with(b"\xFF\xFE") { return .Utf16Le }
+    if is_damaged_utf8(d) { return .Utf8 }
+    let sample = d[..if d.len() < SAMPLE { d.len() } else { SAMPLE }]
+    // The bytes 0x80 to 0x9F are letters in the Windows encodings, and control codes in the ISO ones.
+    let windows = false
+    for c in sample {
+        if c >= 0x80 && c <= 0x9F { windows = true }
+    }
+    let best = Guess { charset: .Iso8859_1, confidence: 0 }
+    let latin1: Charset = if windows { .Windows1252 } else { .Iso8859_1 }
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_EN))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_DA))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_DE))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_ES))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_FR))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_IT))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_NL))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_NO))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_PT))
+    best.offer(latin1, letter_score(sample, CHARMAP_8859_1, NGRAMS_8859_1_SV))
+    let latin2: Charset = if windows { .Windows1250 } else { .Iso8859_2 }
+    best.offer(latin2, letter_score(sample, CHARMAP_8859_2, NGRAMS_8859_2_CS))
+    best.offer(latin2, letter_score(sample, CHARMAP_8859_2, NGRAMS_8859_2_HU))
+    best.offer(latin2, letter_score(sample, CHARMAP_8859_2, NGRAMS_8859_2_PL))
+    best.offer(latin2, letter_score(sample, CHARMAP_8859_2, NGRAMS_8859_2_RO))
+    best.offer(.Iso8859_5, letter_score(sample, CHARMAP_8859_5, NGRAMS_8859_5_RU))
+    best.offer(.Iso8859_6, letter_score(sample, CHARMAP_8859_6, NGRAMS_8859_6_AR))
+    best.offer(if windows { .Windows1253 } else { .Iso8859_7 }, letter_score(sample, CHARMAP_8859_7, NGRAMS_8859_7_EL))
+    let hebrew: Charset = if windows { .Windows1255 } else { .Iso8859_8 }
+    best.offer(hebrew, letter_score(sample, CHARMAP_8859_8, NGRAMS_8859_8_I_HE))
+    best.offer(hebrew, letter_score(sample, CHARMAP_8859_8, NGRAMS_8859_8_HE))
+    best.offer(.Windows1251, letter_score(sample, CHARMAP_WINDOWS_1251, NGRAMS_WINDOWS_1251))
+    best.offer(.Windows1256, letter_score(sample, CHARMAP_WINDOWS_1256, NGRAMS_WINDOWS_1256))
+    best.offer(.Koi8R, letter_score(sample, CHARMAP_KOI8_R, NGRAMS_KOI8_R))
+    best.offer(if windows { .Windows1254 } else { .Iso8859_9 }, letter_score(sample, CHARMAP_8859_9, NGRAMS_8859_9_TR))
+    best.offer(.ShiftJis, character_score(d, .ShiftJis, COMMONCHARS_SJIS))
+    best.offer(.Gb18030, character_score(d, .Gb18030, COMMONCHARS_GB_18030))
+    best.offer(.EucJp, character_score(d, .EucJp, COMMONCHARS_EUC_JP))
+    best.offer(.EucKr, character_score(d, .EucKr, COMMONCHARS_EUC_KR))
+    best.offer(.Big5, character_score(d, .Big5, COMMONCHARS_BIG5))
+    best.charset
+}
+
+@derive(Copy)
+priv struct Guess { charset: Charset, confidence: u64 }
+
+/// Of two equal scores the first one offered wins.
+priv fn Guess.offer(mut g: Guess, charset: Charset, confidence: u64) {
+    if confidence > g.confidence { g = Guess { charset, confidence } }
+}
+
+/// The encodings of seven-bit text that announce themselves with escape sequences.
+priv fn escape_charset(d: [u8]) -> Option<Charset> {
+    let found: Option<Charset> = .None
+    for i in 0..d.len() {
+        if d[i] != 0x1B { continue }
+        let rest = d[i + 1..]
+        let charset: Charset = if rest.starts_with("$)C") {
+            .Iso2022Kr
+        } else if rest.starts_with("$)") || rest.starts_with("$*") || rest.starts_with("$+") {
+            .Iso2022Cn
+        } else if rest.starts_with("$@") || rest.starts_with("$$B") || rest.starts_with("$(D")
+            || rest.starts_with("(")
+        {
+            .Iso2022Jp
+        } else {
+            return .None
+        }
+        if found is .None { found = .Some(charset) }
+    }
+    found
+}
+
+/// Whether most of the multi-byte sequences are valid UTF-8, or a byte order mark says that they should be.
+priv fn is_damaged_utf8(d: [u8]) -> bool {
+    if d.starts_with(b"\xEF\xBB\xBF") { return true }
+    let valid: u64 = 0
+    let invalid: u64 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] < 0x80 {
+            i += 1
+            continue
+        }
+        let decoded = try std.bytes.decode_utf8_at(d, i)
+        if decoded is .Ok(c) {
+            valid += 1
+            i += c.len
+        } else {
+            invalid += 1
+            i += 1
+        }
+    }
+    valid > invalid * 10
+}
+
+/// Scores how often the three-letter groups of a language appear, from 0 to 98.
+priv fn letter_score(sample: [u8], letters: [u8; 256], groups: [u32; 64]) -> u64 {
+    let group: u32 = 0
+    let total: u32 = 0
+    let hits: u32 = 0
+    let after_space = false
+    for byte in sample {
+        let c = letters[byte.to_u64()]
+        if c == 0 || (c == ' ' && after_space) { continue }
+        group = ((group & 0xFFFF) << 8) | c.to_u32()
+        total += 1
+        if contains(groups, group) { hits += 1 }
+        after_space = c == ' '
+    }
+    if total == 0 { return 0 }
+    let rate = hits.to_f32() / total.to_f32()
+    if rate > 0.33 { 98 } else { (rate * 300.0).to_u64() }
+}
+
+/// Whether the sorted `groups` hold `group`.
+priv fn contains(groups: [u32; 64], group: u32) -> bool {
+    let from: u64 = 0
+    let to: u64 = 64
+    while from < to {
+        let middle = (from + to) / 2
+        if groups[middle] == group { return true }
+        if groups[middle] < group { from = middle + 1 } else { to = middle }
+    }
+    false
+}

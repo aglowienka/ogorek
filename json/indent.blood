@@ -1,0 +1,52 @@
+namespace ogorek.json
+
+priv fn new_line(mut out: std.bytes.Bytes, prefix: u64, indent: u64, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..prefix + indent * depth { out.push_byte(' ') }
+}
+
+/// Lays out a document that may hold Gherkin placeholders, one item per line. Every line but the first starts
+/// with `prefix` spaces. Answers `.None` when `source` is not JSON.
+pub fn indent(source: [u8], prefix: u64, indent: u64) -> Option<std.bytes.Bytes> {
+    let s = Scanner.new(true)
+    let out = std.bytes.Bytes.with_capacity(source.len() * 2)
+    let depth: u64 = 0
+    // An empty object or array stays on one line, so its line break waits for the first item.
+    let opened = false
+    for c in source {
+        let event = s.step(c)
+        if event == .Error { return .None }
+        if event == .Space { continue }
+        if opened && event != .Close {
+            opened = false
+            depth += 1
+            new_line(mut out, prefix, indent, depth)
+        }
+        match event {
+            .OpenObject | .OpenArray => {
+                opened = true
+                out.push_byte(c)
+            },
+            .Comma => {
+                out.push_byte(c)
+                new_line(mut out, prefix, indent, depth)
+            },
+            .MissingComma => {
+                new_line(mut out, prefix, indent, depth)
+                out.push_byte(c)
+            },
+            .Colon => out.push_str(": "),
+            .Close => {
+                if opened {
+                    opened = false
+                } else {
+                    depth -= 1
+                    new_line(mut out, prefix, indent, depth)
+                }
+                out.push_byte(c)
+            },
+            _ => out.push_byte(c),
+        }
+    }
+    if s.finish() { .Some(move out) } else { .None }
+}

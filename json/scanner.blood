@@ -1,0 +1,260 @@
+/// A JSON scanner ported from Go's `encoding/json` through augurken.
+///
+/// Copyright 2010 The Go Authors. All rights reserved.
+/// Use of this source code is governed by a BSD-style license, see LICENSE-THIRD-PARTY.md.
+namespace ogorek.json
+
+/// Go refuses deeper documents too.
+const MAX_DEPTH: u64 = 10_000
+
+/// What one byte means for the layout of the document.
+@derive(Copy, Eq)
+pub enum Event {
+    /// A byte to copy as it is.
+    Continue
+    /// The first byte of a value or a key.
+    BeginValue
+    OpenObject
+    OpenArray
+    Colon
+    Comma
+    Close
+    /// White space outside of strings.
+    Space
+    /// The first byte of an item that follows another one without a comma.
+    MissingComma
+    Error
+}
+
+@derive(Copy, Eq)
+priv enum Within {
+    ObjectKey
+    ObjectValue
+    ArrayValue
+}
+
+@derive(Copy, Eq)
+priv enum State {
+    BeginValue
+    BeginValueOrEmpty
+    BeginKey
+    BeginKeyOrEmpty
+    EndValue
+    EndTop
+    InString
+    Escape
+    Hex
+    Minus
+    Integer
+    Zero
+    Point
+    Fraction
+    Exponent
+    ExponentSign
+    ExponentDigits
+    Literal
+    Placeholder
+    Failed
+}
+
+pub struct Scanner {
+    /// Also accepts Gherkin placeholders such as `<name>`, and a missing comma next to one.
+    priv placeholders: bool
+    priv state: State = .BeginValue
+    priv within: Vec<Within> = Vec.new()
+    /// How many `<` are open.
+    priv open: u64 = 0
+    /// The rest of a `true`, `false` or `null` after its first letter.
+    priv word: str = ""
+    /// How many bytes of `word`, or digits of a `\u` escape, are still to come.
+    priv left: u64 = 0
+}
+
+pub fn Scanner.new(placeholders: bool) -> Scanner { Scanner { placeholders } }
+
+/// Whether the bytes so far form a whole document.
+pub fn Scanner.finish(mut s: Scanner) -> bool {
+    if s.state != .EndTop { let _ = s.step(' ') }
+    s.state == .EndTop
+}
+
+pub fn Scanner.step(mut s: Scanner, c: u8) -> Event {
+    match s.state {
+        .BeginValue => s.begin_value(c),
+        .BeginValueOrEmpty => if c == ']' { s.end_value(c) } else { s.begin_value(c) },
+        .BeginKey => s.begin_key(c),
+        .BeginKeyOrEmpty => {
+            if c == '}' {
+                s.set_within(.ObjectValue)
+                return s.end_value(c)
+            }
+            s.begin_key(c)
+        },
+        .EndValue => s.end_value(c),
+        .EndTop => if is_space(c) { .Space } else { s.refuse() },
+        .InString => {
+            if c < 0x20 { return s.refuse() }
+            if c == '"' { s.state = .EndValue }
+            if c == '\\' { s.state = .Escape }
+            .Continue
+        },
+        .Escape => match c {
+            'b' | 'f' | 'n' | 'r' | 't' | '\\' | '/' | '"' => s.go(.InString),
+            'u' => {
+                s.left = 4
+                s.go(.Hex)
+            },
+            _ => s.refuse(),
+        },
+        .Hex => {
+            if !std.text.is_ascii_hexdigit(c) { return s.refuse() }
+            s.left -= 1
+            if s.left == 0 { s.go(.InString) } else { .Continue }
+        },
+        .Minus => if c == '0' { s.go(.Zero) } else if is_digit(c) { s.go(.Integer) } else { s.refuse() },
+        .Integer => if is_digit(c) { .Continue } else { s.after_integer(c) },
+        .Zero => s.after_integer(c),
+        .Point => if is_digit(c) { s.go(.Fraction) } else { s.refuse() },
+        .Fraction => {
+            if is_digit(c) { return .Continue }
+            if c == 'e' || c == 'E' { s.go(.Exponent) } else { s.end_value(c) }
+        },
+        .Exponent => {
+            if c == '+' || c == '-' { return s.go(.ExponentSign) }
+            if is_digit(c) { s.go(.ExponentDigits) } else { s.refuse() }
+        },
+        .ExponentSign => if is_digit(c) { s.go(.ExponentDigits) } else { s.refuse() },
+        .ExponentDigits => if is_digit(c) { .Continue } else { s.end_value(c) },
+        .Literal => {
+            if s.word.byte(s.word.len() - s.left) != c { return s.refuse() }
+            s.left -= 1
+            if s.left == 0 { s.go(.EndValue) } else { .Continue }
+        },
+        .Placeholder => s.in_placeholder(c),
+        .Failed => .Error,
+    }
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn Scanner.go(mut s: Scanner, state: State) -> Event {
+    s.state = state
+    .Continue
+}
+
+priv fn Scanner.refuse(mut s: Scanner) -> Event {
+    s.state = .Failed
+    .Error
+}
+
+priv fn Scanner.set_within(mut s: Scanner, within: Within) {
+    s.within[s.within.len() - 1] = within
+}
+
+priv fn Scanner.enter(mut s: Scanner, within: Within, state: State, event: Event) -> Event {
+    s.within.push(within)
+    if s.within.len() > MAX_DEPTH { return s.refuse() }
+    s.state = state
+    event
+}
+
+priv fn Scanner.begin(mut s: Scanner, state: State) -> Event {
+    s.state = state
+    .BeginValue
+}
+
+priv fn Scanner.literal(mut s: Scanner, move word: str) -> Event {
+    s.left = word.len()
+    s.word = move word
+    s.begin(.Literal)
+}
+
+priv fn Scanner.begin_value(mut s: Scanner, c: u8) -> Event {
+    match c {
+        ' ' | '\t' | '\r' | '\n' => .Space,
+        '{' => s.enter(.ObjectKey, .BeginKeyOrEmpty, .OpenObject),
+        '[' => s.enter(.ArrayValue, .BeginValueOrEmpty, .OpenArray),
+        '"' => s.begin(.InString),
+        '-' => s.begin(.Minus),
+        '0' => s.begin(.Zero),
+        't' => s.literal("rue"),
+        'f' => s.literal("alse"),
+        'n' => s.literal("ull"),
+        '<' if s.placeholders => s.begin_placeholder(.BeginValue),
+        _ => if is_digit(c) { s.begin(.Integer) } else { s.refuse() },
+    }
+}
+
+priv fn Scanner.begin_key(mut s: Scanner, c: u8) -> Event {
+    if is_space(c) { return .Space }
+    if c == '"' { return s.begin(.InString) }
+    if c == '<' && s.placeholders { return s.begin_placeholder(.BeginValue) }
+    s.refuse()
+}
+
+priv fn Scanner.begin_placeholder(mut s: Scanner, event: Event) -> Event {
+    s.open = 1
+    s.state = .Placeholder
+    event
+}
+
+priv fn Scanner.in_placeholder(mut s: Scanner, c: u8) -> Event {
+    if c == '\n' { return s.refuse() }
+    if c == '<' { s.open += 1 }
+    if c != '>' { return .Continue }
+    s.open -= 1
+    if s.open > 0 { return .Continue }
+    // A lone placeholder stands for a whole doc string, which may hold anything.
+    if s.within.is_empty() { return s.refuse() }
+    if s.within[s.within.len() - 1] == .ObjectKey { s.set_within(.ObjectValue) }
+    s.go(.EndValue)
+}
+
+priv fn Scanner.after_integer(mut s: Scanner, c: u8) -> Event {
+    if c == '.' { return s.go(.Point) }
+    if c == 'e' || c == 'E' { return s.go(.Exponent) }
+    s.end_value(c)
+}
+
+priv fn Scanner.end_value(mut s: Scanner, c: u8) -> Event {
+    if s.within.is_empty() {
+        if !is_space(c) { return s.refuse() }
+        s.state = .EndTop
+        return .Space
+    }
+    if is_space(c) {
+        s.state = .EndValue
+        return .Space
+    }
+    let within = s.within[s.within.len() - 1]
+    if c == ':' && within == .ObjectKey {
+        s.set_within(.ObjectValue)
+        s.state = .BeginValue
+        return .Colon
+    }
+    if c == ',' && within == .ArrayValue {
+        s.state = .BeginValue
+        return .Comma
+    }
+    if c == ',' && within == .ObjectValue {
+        s.set_within(.ObjectKey)
+        s.state = if s.placeholders { .BeginValue } else { .BeginKey }
+        return .Comma
+    }
+    if (c == '}' && within == .ObjectValue) || (c == ']' && within == .ArrayValue) {
+        s.within.truncate(s.within.len() - 1)
+        s.state = if s.within.is_empty() { .EndTop } else { .EndValue }
+        return .Close
+    }
+    if s.placeholders && within != .ObjectKey {
+        if within == .ObjectValue && (c == '"' || c == '<') { s.set_within(.ObjectKey) }
+        if c == '"' && within == .ObjectValue {
+            s.state = .InString
+            return .MissingComma
+        }
+        if c == '<' { return s.begin_placeholder(.MissingComma) }
+    }
+    s.refuse()
+}

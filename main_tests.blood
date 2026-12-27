@@ -1,0 +1,148 @@
+namespace ogorek
+
+const MESSY: str = "Feature: test\n  test\n\nScenario:            scenario1\n  Given       whatever\n"
+const CLEAN: str = "Feature: test\n  test\n\n  Scenario: scenario1\n    Given whatever\n"
+const BROKEN: str = "whateverFeature: test\n"
+const EXPECTED: str = "#EOF, #Language, #TagLine, #FeatureLine, #Comment, #Empty"
+const SUMMARY: str = "Error: error occurred while formatting file/folder\n"
+
+/// What one run of the program did.
+priv struct Run {
+    code: u8
+    out: str
+    err: str
+}
+
+/// Runs the program and shows the temporary folder `root` as `tmp` in what it prints.
+priv fn run_in(root: str, line: str) -> Run needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture } {
+        let args = normalize_args([a.replace("tmp", root) for a in line.split(" ") if a != ""])
+        let code = run(args, false)
+        Run {
+            code,
+            out: std.sys.Stdio.Capture.stdout_text() ?? "not UTF-8",
+            err: (std.sys.Stdio.Capture.stderr_text() ?? "not UTF-8").replace(root, "tmp"),
+        }
+    }
+}
+
+priv fn save(root: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$root/$name", std.bytes.of_str(text))?
+}
+
+priv fn saved(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read("$root/$name")?)
+}
+
+test "formats one file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        save(root, "a.feature", MESSY)?
+        let r = run_in(root, "format tmp/a.feature")
+        assert r.code == 0
+        assert r.out == ""
+        assert r.err == "formatted: tmp/a.feature\n"
+        assert saved(root, "a.feature")? == CLEAN
+    }
+}
+
+test "checks without changing the file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        save(root, "a.feature", MESSY)?
+        let r = run_in(root, "check tmp/a.feature")
+        assert r.code == 1
+        let problem = "an error occurred with file \"tmp/a.feature\" : file is not properly formatted\n"
+        assert r.err == "$problem$SUMMARY"
+        assert saved(root, "a.feature")? == MESSY
+        save(root, "a.feature", CLEAN)?
+        assert run_in(root, "check tmp/a.feature").code == 0
+        assert run_in(root, "check tmp -i 4").code == 1
+    }
+}
+
+test "goes through folders in name order and reports every error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/b/c")?
+        save(root, "b/c/2.feature", MESSY)?
+        save(root, "b/1.feature", BROKEN)?
+        save(root, "d.feature", MESSY)?
+        save(root, "e.txt", MESSY)?
+        let r = run_in(root, "format tmp/")
+        assert r.code == 1
+        let problem = "an error occurred with file \"tmp/b/1.feature\" : Parser errors:\n"
+        let detail = "(1:1): expected: $EXPECTED, got 'whateverFeature: test'\n"
+        let done = "formatted: tmp/b/c/2.feature\nformatted: tmp/d.feature\n"
+        assert r.err == "$problem$detail$done$SUMMARY"
+        assert saved(root, "b/c/2.feature")? == CLEAN
+        assert saved(root, "d.feature")? == CLEAN
+        assert saved(root, "e.txt")? == MESSY
+        assert saved(root, "b/1.feature")? == BROKEN
+    }
+}
+
+test "follows a link to a folder and writes through a link to a file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/real")?
+        save(root, "target", MESSY)?
+        std.sys.Fs.symlink("$root/real", "$root/link")?
+        std.sys.Fs.symlink("$root/target", "$root/real/a.feature")?
+        let r = run_in(root, "format tmp/link")
+        assert r.code == 0
+        assert r.err == "formatted: tmp/link/a.feature\n"
+        assert saved(root, "target")? == CLEAN
+        assert std.sys.Fs.stat("$root/real/a.feature")?.kind == .Symlink
+    }
+}
+
+test "succeeds without feature files and fails without the path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        let empty = run_in(root, "check tmp")
+        assert empty.code == 0
+        assert empty.err == ""
+        let missing = run_in(root, "check tmp/nope")
+        assert missing.code == 1
+        assert missing.err.starts_with("stat tmp/nope: no such file or directory\n")
+    }
+}
+
+test "prints help and refuses wrong arguments" {
+    provide { std.sys.MemFs } {
+        for line in ["", "help", "--help"] {
+            let r = run_in("x", line)
+            assert r.code == 0
+            assert r.out.contains("Usage: ogorek <COMMAND>")
+        }
+        assert run_in("x", "help check").out.contains("--indent")
+        assert run_in("x", "-v").out.contains(VERSION)
+        for line in ["foobar", "check", "check a b", "check a -i x", "check a -i -1", "check a --bad"] {
+            let r = run_in("x", line)
+            assert r.code == 1
+            assert r.err.contains("error: ")
+        }
+    }
+}
+
+test "writes completion scripts" {
+    provide { std.sys.MemFs } {
+        for shell in ["bash", "zsh", "fish"] {
+            let r = run_in("x", "completion $shell")
+            assert r.code == 0
+            assert r.out.contains("ogorek")
+        }
+        assert run_in("x", "completion powershell").code == 1
+    }
+}

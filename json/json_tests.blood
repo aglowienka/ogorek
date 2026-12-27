@@ -1,0 +1,75 @@
+namespace ogorek.json
+
+priv fn valid(source: str) -> bool { indent(source, 0, 4) is .Some(_) }
+
+priv fn laid_out(source: str) -> str {
+    let .Some(out) = indent(source, 0, 4) else { return "not JSON" }
+    out.to_str() ?? "not UTF-8"
+}
+
+priv fn strict(source: str) -> bool {
+    let s = Scanner.new(false)
+    let bytes: [u8] = source
+    for c in bytes {
+        if s.step(c) == .Error { return false }
+    }
+    s.finish()
+}
+
+test "tells JSON from other text" {
+    assert !valid("foo")
+    assert !valid("}{")
+    assert !valid("{]")
+    assert valid("{}")
+    assert valid(r#"{"foo":"bar"}"#)
+    assert valid(r#"{"foo":"bar","bar":{"baz":["qux"]}}"#)
+    assert !valid("")
+    assert !valid("  ")
+}
+
+test "indents documents" {
+    assert laid_out("1") == "1"
+    assert laid_out("{}") == "{}"
+    assert laid_out("[ ]") == "[]"
+    assert laid_out(r#"{"":2}"#) == "{\n    \"\": 2\n}"
+    assert laid_out("[3]") == "[\n    3\n]"
+    assert laid_out("[1,2,3]") == "[\n    1,\n    2,\n    3\n]"
+    assert laid_out("[true,false,null,\"x\",1,1.5,0,-5e+2]")
+        == "[\n    true,\n    false,\n    null,\n    \"x\",\n    1,\n    1.5,\n    0,\n    -5e+2\n]"
+    assert laid_out("{\"\":\"<>&\u{2028}\u{2029}\"}") == "{\n    \"\": \"<>&\u{2028}\u{2029}\"\n}"
+}
+
+test "accepts placeholders" {
+    let source = r#"{"x":1, "y":<any>, <p1>,<p2>,"z":{<p3>,<p4>,"key": <p5>}}"#
+    let expected = """
+        {
+            "x": 1,
+            "y": <any>,
+            <p1>,
+            <p2>,
+            "z": {
+                <p3>,
+                <p4>,
+                "key": <p5>
+            }
+        }
+        """
+    assert laid_out(source) == expected.trim_end()
+    assert laid_out(r#"{"x":<p1:<p2>:v>}"#) == "{\n    \"x\": <p1:<p2>:v>\n}"
+    assert laid_out("[<a> <b>]") == "[\n    <a>\n    <b>\n]"
+    assert !valid("<data>")
+    assert !valid("[<a\nb>]")
+}
+
+test "accepts a missing comma in an object" {
+    assert laid_out(r#"{"X": "foo" "Y": "bar"}"#) == "{\n    \"X\": \"foo\"\n    \"Y\": \"bar\"\n}"
+    assert !valid(r#"{"X": "foo", "Y"}"#)
+}
+
+test "strict mode follows RFC 8259" {
+    assert strict(r#" {"a": [1, -0.5e3, "\u00e9\n", null], "b": {}} "#)
+    for source in ["01", "1.", "[1,]", "{\"a\":1,}", "{\"a\" 1}", "[<a>]", "{\"a\":1 \"b\":2}", "\"\\x\"", "tru", "1 2",
+        "{\"a\":1, 2:3}", "\"\\u12g4\"", "\"a\nb\"", "-", "1e"] {
+        assert !strict(source)
+    }
+}

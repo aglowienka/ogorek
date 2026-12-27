@@ -1,0 +1,57 @@
+/// Byte helpers that follow the Unicode definition of white space.
+namespace ogorek.text
+
+/// The length of the white space character at `at`, or 0.
+priv fn space_at(d: [u8], at: u64) -> u64 {
+    let c = d[at]
+    if c == ' ' || (c >= 0x09 && c <= 0x0D) { return 1 }
+    let rest = d.len() - at
+    if c == 0xC2 && rest >= 2 && (d[at + 1] == 0x85 || d[at + 1] == 0xA0) { return 2 }
+    if rest < 3 { return 0 }
+    let (b, e) = (d[at + 1], d[at + 2])
+    let found = match c {
+        0xE1 => b == 0x9A && e == 0x80,
+        0xE2 if b == 0x80 => (e >= 0x80 && e <= 0x8A) || e == 0xA8 || e == 0xA9 || e == 0xAF,
+        0xE2 => b == 0x81 && e == 0x9F,
+        0xE3 => b == 0x80 && e == 0x80,
+        _ => false,
+    }
+    if found { 3 } else { 0 }
+}
+
+pub fn trim_start(d: [u8]) -> [u8] from { d } {
+    let at: u64 = 0
+    while at < d.len() {
+        let n = space_at(d, at)
+        if n == 0 { break }
+        at += n
+    }
+    d[at..]
+}
+
+pub fn trim_end(d: [u8]) -> [u8] from { d } {
+    let end = d.len()
+    while end > 0 {
+        let n: u64 = 0
+        for size in 1..4 {
+            if end >= size && space_at(d[..end], end - size) == size {
+                n = size
+                break
+            }
+        }
+        if n == 0 { break }
+        end -= n
+    }
+    d[..end]
+}
+
+pub fn trim(d: [u8]) -> [u8] from { d } { trim_start(trim_end(d)) }
+
+/// How many characters valid UTF-8 text holds.
+pub fn char_count(d: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in d {
+        if c & 0xC0 != 0x80 { n += 1 }
+    }
+    n
+}

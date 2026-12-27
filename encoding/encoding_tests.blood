@@ -1,0 +1,50 @@
+namespace ogorek.encoding
+
+priv fn decoded(d: [u8], charset: Charset) -> str {
+    let out = decode(d, charset) catch { e => return e.message.clone() }
+    out.to_str() ?? "not UTF-8"
+}
+
+test "reads valid UTF-8 as UTF-8" {
+    // https://github.com/judimator/augurken/issues/4
+    assert detect("Feature: caf\u{E9}\n") == .Utf8
+    assert detect("Feature: test\n") == .Utf8
+    assert detect("") == .Utf8
+    assert detect("\u{1B}[31mred\u{1B}[0m") == .Utf8
+}
+
+test "tells damaged UTF-8 from other encodings" {
+    let text = std.bytes.Bytes.new()
+    text.push_str("Feature: zażółć gęślą jaźń\nzażółć gęślą jaźń\n")
+    text.push_byte(0xFF)
+    assert detect(text) == .Utf8
+    assert decoded(text, .Utf8) == "line 3 is not valid UTF-8"
+}
+
+test "decodes single-byte encodings" {
+    assert decoded(b"caf\xE9 \x80", .Windows1252) == "café €"
+    assert decoded(b"za\xBF\xF3\xB3\xE6", .Iso8859_2) == "zażółć"
+    assert decoded(b"\x9C\xB9", .Windows1250) == "śą"
+    assert decoded(b"\xF0\xD2\xC9", .Koi8R) == "При"
+    assert decoded(b"a\n\xA1", .Iso8859_6) == "line 2 is not valid ISO-8859-6"
+}
+
+test "decodes UTF-16" {
+    assert decoded(b"\xFE\xFF\x00a\xD8\x3D\xDE\x00", .Utf16Be) == "\u{FEFF}a\u{1F600}"
+    assert decoded(b"a\x00\x3D\xD8\x00\xDE", .Utf16Le) == "a\u{1F600}"
+    assert decoded(b"a\x00\x3D\xD8", .Utf16Le) == "line 1 is not valid UTF-16LE"
+    assert decoded(b"a\x00b", .Utf16Le) == "line 1 is not valid UTF-16LE"
+}
+
+test "decodes East Asian encodings" {
+    assert decoded(b"\x93\xFA\x96\x7B \xB1", .ShiftJis) == "日本 ｱ"
+    assert decoded(b"\xC6\xFC\xCB\xDC \x8E\xB1", .EucJp) == "日本 ｱ"
+    assert decoded(b"\xC7\xD1\xB1\xDB", .EucKr) == "한글"
+    assert decoded(b"\xA4\xA4\xA4\xE5 \x88\x62", .Big5) == "中文 \u{CA}\u{304}"
+    assert decoded(b"\x1B$B\x46\x7C\x4B\x5C\x1B(B ok", .Iso2022Jp) == "日本 ok"
+    assert decoded(b"\x93", .ShiftJis) == "line 1 is not valid Shift_JIS"
+}
+
+test "refuses encodings it cannot decode" {
+    assert decoded(b"a", .Gb18030) == "unsupported charset: \"GB-18030\""
+}

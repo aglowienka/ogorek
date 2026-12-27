@@ -1,0 +1,24 @@
+namespace ogorek.gherkin
+
+/// The keywords of one spoken language.
+pub struct Dialect {
+    feature: Vec<str>
+    rule: Vec<str>
+    background: Vec<str>
+    scenario: Vec<str>
+    examples: Vec<str>
+    step: Vec<str>
+}
+
+pub fn Dialect.find(language: str) -> Option<Dialect> {
+    let .Some(source) = dialect_source(language) else { return .None }
+    let lines = source.split("\n")
+    .Some(Dialect {
+        feature: lines[0].split("|"),
+        rule: lines[1].split("|"),
+        background: lines[2].split("|"),
+        scenario: lines[3].split("|"),
+        examples: lines[4].split("|"),
+        step: lines[5].split("|"),
+    })
+}
