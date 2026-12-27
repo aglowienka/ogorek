@@ -9,9 +9,9 @@ Download the binary for your platform from the [latest release](https://github.c
 
 | File | Platform |
 |---|---|
-| `ogorek-linux-amd64` | Linux on x86-64 |
-| `ogorek-linux-arm64` | Linux on arm64 |
-| `ogorek-macos-arm64` | macOS 15 or newer on Apple Silicon |
+| `ogorek-linux-amd64` | Ubuntu 24.04 or newer on x86-64 |
+| `ogorek-linux-arm64` | Ubuntu 24.04 or newer on arm64 |
+| `ogorek-macos-arm64` | macOS 26 or newer on Apple Silicon |
 
 Make it executable with `chmod +x`.
 
