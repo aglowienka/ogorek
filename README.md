@@ -17,7 +17,7 @@ Make it executable with `chmod +x`.
 
 ## Build
 
-You need Blood 0.0.25.
+You need Blood 0.0.28.
 
 ```shell
 blood build -o dist/ogorek

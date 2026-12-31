@@ -11,7 +11,7 @@ runs:
     - name: Install Blood
       shell: bash
       env:
-        INSTALLER_COMMIT: 427981f4d5a53da52eaa1f70b75170bd23c2de46 # v0.0.25
+        INSTALLER_COMMIT: c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
       run: |
         version=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' package.blood)
         installer="$RUNNER_TEMP/install-blood.sh"
